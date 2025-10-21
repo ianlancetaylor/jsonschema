@@ -1,0 +1,382 @@
+// Copyright 2025 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package draft7
+
+import (
+	"fmt"
+	"net/url"
+	"reflect"
+	"strings"
+
+	"github.com/ianlancetaylor/jsonschema/builder"
+	"github.com/ianlancetaylor/jsonschema/internal/schemacache"
+	"github.com/ianlancetaylor/jsonschema/jsonpointer"
+	"github.com/ianlancetaylor/jsonschema/types"
+)
+
+// Builder is a JSON schema builder.
+// Builder provides a list of methods that may be used to add
+// new elements to the schema.
+// This should be used by programs that need to create a JSON schema
+// from scratch, rather than unmarshaling it from a JSON representation
+// or using [schemareflect.Reflect] to construct it from a Go type.
+//
+// Programs should use [NewBuilder] to get a Builder.
+type Builder struct {
+	b *builder.Builder
+}
+
+// NewBuilder returns a [Builder] to use to build a JSON schema.
+func NewBuilder() *Builder {
+	b := &Builder{builder.New(Vocabulary)}
+	return b.AddString(&types.SchemaKeyword, SchemaID)
+}
+
+// NewSubBuilder returns a [Builder] like [NewBuilder],
+// but is for a schema that will be part of some larger schema.
+func NewSubBuilder() *Builder {
+	return &Builder{builder.New(Vocabulary)}
+}
+
+// Build returns a newly built schema.
+func (b *Builder) Build() *types.Schema {
+	return b.b.Build()
+}
+
+// NewSubBuilder returns a new [Builder] with the same vocabulary.
+// This is like the [NewSubBuilder] function in that it is for schemas
+// that will be part of some larger schema.
+func (b *Builder) NewSubBuilder() *Builder {
+	return &Builder{builder.New(Vocabulary)}
+}
+
+// BoolSchema returns a newly built schema.
+// If acceptAll is true the schema accepts all instance values,
+// if false it accepts none.
+// This is the JSON schema true and false values.
+func (b *Builder) BoolSchema(acceptAll bool) *types.Schema {
+	b2 := b.NewSubBuilder()
+	b2.b.AddBool(&types.BoolKeyword, acceptAll)
+	return b2.Build()
+}
+
+// AddSchemaParts adds a list of parts.
+func (b *Builder) AddSchemaParts(parts []types.Part) *Builder {
+	b.b = b.b.AddSchemaParts(parts)
+	return b
+}
+
+// Infer adds schema elements to b designed to validate JSON values
+// that unmarshal into values of the given type.
+// See [builder.Infer] for details.
+func Infer[T any](b *Builder, opts *builder.InferOpts) (*Builder, error) {
+	return builder.Infer[T](b, opts)
+}
+
+// InferType is like [Infer] buts takes a [reflect.Type] rather than
+// a type argument.
+func InferType(b *Builder, typ reflect.Type, opts *builder.InferOpts) (*Builder, error) {
+	return builder.InferType(b, typ, opts)
+}
+
+// AddItemsSchema is for builder.Infer. Use the AddItems method instead.
+func (b *Builder) AddItemsSchema(s *types.Schema) *Builder {
+	return b.AddItems(types.PartSchemaOrSchemas{
+		Schema: s,
+	})
+}
+
+// resolveState holds state during resolveSchema.
+type resolveState struct {
+	ropts   *types.ResolveOpts
+	root    *types.Schema
+	schemas map[*types.Schema]schemaData
+	uris    map[string]*types.Schema
+	cache   schemacache.Cache
+}
+
+// schemaData is information we keep for some schemas.
+type schemaData struct {
+	uri *url.URL
+}
+
+// subInfo holds information we pass down to subschemas.
+type subInfo struct {
+	uri  *url.URL
+	name []string
+}
+
+// Name returns the name of the current subschema.
+func (si subInfo) Name() string {
+	return "/" + strings.Join(si.name, "/")
+}
+
+// resolveSchema is the Vocabulary.Resolve field.
+// It is called to resolve a schema decoded from JSON to
+// handle $ref and friends.
+func resolveSchema(schema *types.Schema, ropts *types.ResolveOpts) error {
+	state := &resolveState{
+		ropts: ropts,
+		root:  schema,
+	}
+	var uri *url.URL
+	if ropts != nil {
+		uri = ropts.URI
+	}
+	return resolveRefSchema(uri, schema, state)
+}
+
+// resolveRefSchema resolves a schema that may have a known URI.
+func resolveRefSchema(uri *url.URL, schema *types.Schema, state *resolveState) error {
+	subData := subInfo{
+		uri: uri,
+	}
+	if err := resolveIDs(schema, schema, state, subData); err != nil {
+		return err
+	}
+	return resolveRefs(schema, state, subData)
+}
+
+// resolveIDs finds the IDs in a schema.
+func resolveIDs(subSchema, base *types.Schema, state *resolveState, subData subInfo) error {
+	if subSchema == nil {
+		return nil
+	}
+
+	// In draft7 a $ref blocks $id and everything other property.
+	for _, part := range subSchema.Parts {
+		if part.Keyword.Name == "$ref" {
+			var parts []types.Part
+			for _, part := range subSchema.Parts {
+				switch part.Keyword.Name {
+				case "$ref", "definitions":
+					parts = append(parts, part)
+				}
+			}
+			subSchema.Parts = parts
+			break
+		}
+	}
+
+	for _, part := range subSchema.Parts {
+		var err error
+		switch part.Keyword.Name {
+		case "$id":
+			err, subData = resolveID(subSchema, part.Value, state, subData)
+			base = subSchema
+		case "$ref":
+			// We need the URI when resolving references.
+			if state.schemas == nil {
+				state.schemas = make(map[*types.Schema]schemaData)
+			}
+			state.schemas[subSchema] = schemaData{uri: subData.uri}
+		}
+		if err != nil {
+			return err
+		}
+	}
+
+	for name, subsub := range subSchema.Children() {
+		subsubData := subInfo{
+			uri:  subData.uri,
+			name: append(subData.name, name),
+		}
+		if err := resolveIDs(subsub, base, state, subsubData); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// resolveID handles the $id keyword when searching for refs.
+func resolveID(subSchema *types.Schema, value types.PartValue, state *resolveState, subData subInfo) (error, subInfo) {
+	arg := value.(types.PartString)
+	uri, err := url.Parse(string(arg))
+	if err != nil {
+		return fmt.Errorf(`%s: failed to parse "$id" %q: %v`, subData.Name(), arg, err), subInfo{}
+	}
+
+	var newURI *url.URL
+	if uri.IsAbs() || subData.uri == nil {
+		newURI = uri
+	} else {
+		newURI = subData.uri.ResolveReference(uri)
+	}
+
+	if state.uris == nil {
+		state.uris = make(map[string]*types.Schema)
+	}
+	state.uris[newURI.String()] = subSchema
+
+	si := subInfo{
+		uri:  newURI,
+		name: subData.name,
+	}
+	return nil, si
+}
+
+// resolveRefs resolves all $ref keywords in the schema.
+func resolveRefs(subSchema *types.Schema, state *resolveState, subData subInfo) error {
+	if subSchema == nil {
+		return nil
+	}
+
+	sawRef := false
+	for _, part := range subSchema.Parts {
+		switch part.Keyword.Name {
+		case "$ref":
+			if sawRef {
+				return fmt.Errorf("%s: more than one $ref", subData.Name())
+			}
+			sawRef = true
+			if err := resolveRef(subSchema, part.Value, state, subData); err != nil {
+				return err
+			}
+		}
+	}
+
+	for name, subsub := range subSchema.Children() {
+		subsubData := subInfo{
+			name: append(subData.name, name),
+		}
+		if err := resolveRefs(subsub, state, subsubData); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// resolveRef resolves a $ref in the schema.
+// We record the resolved reference using a magic keyword.
+func resolveRef(subSchema *types.Schema, value types.PartValue, state *resolveState, subData subInfo) error {
+	ref := string(value.(types.PartString))
+	refURI, err := url.Parse(ref)
+	if err != nil {
+		return err
+	}
+
+	sd, ok := state.schemas[subSchema]
+	if !ok {
+		// Should have been handled in resolveIDs.
+		panic("resolveIDs did not resolve schema URI")
+	}
+	if sd.uri != nil {
+		refURI = sd.uri.ResolveReference(refURI)
+	}
+
+	frag := refURI.Fragment
+
+	addRef := func(refSchema *types.Schema) {
+		subSchema.Parts = append(subSchema.Parts,
+			types.Part{
+				Keyword: &resolvedRefKeyword,
+				Value:   types.PartSchema{refSchema},
+			},
+		)
+	}
+
+	if s, ok := state.uris[refURI.String()]; ok {
+		addRef(s)
+		return nil
+	}
+
+	refSchema, err := resolveURI(refURI, state, subData)
+	if err != nil {
+		return err
+	}
+
+	// Loading and resolving the schema may have resolved
+	// the reference. The schema was loaded without any fragment,
+	// but refURI may include a fragment.
+	if s, ok := state.uris[refURI.String()]; ok {
+		addRef(s)
+		return nil
+	}
+
+	// If there is a fragment, we expect it to be a JSON pointer.
+
+	if frag != "" {
+		if !strings.HasPrefix(frag, "/") {
+			return fmt.Errorf("%s: could not find fragment %q from URI %q", subData.Name(), frag, refURI)
+		}
+
+		if refSchema, err = jsonpointer.DerefSchema(SchemaID, refSchema, frag); err != nil {
+			return fmt.Errorf("%s: could not resolve JSON pointer %q from URI %q: %v", subData.Name(), frag, refURI, err)
+		}
+	}
+
+	addRef(refSchema)
+	return nil
+}
+
+// resolveURI returns the schema for a URI.
+func resolveURI(refURI *url.URL, state *resolveState, subData subInfo) (*types.Schema, error) {
+	// The URI, ignoring the fragment, is either the empty string,
+	// meaning the root, or a reference to some $id elsewhere in
+	// the schema tree, or a URI to be loaded externally.
+
+	noFragURIBase := *refURI
+	noFragURIBase.Fragment = ""
+	noFragURI := &noFragURIBase
+	noFragStr := noFragURI.String()
+
+	// An empty URI means the schema root.
+	if noFragStr == "" {
+		return state.root, nil
+	}
+
+	// Check for a reference to a known schema $id.
+	refSchema, ok := state.uris[noFragStr]
+	if ok {
+		return refSchema, nil
+	}
+
+	// The URI refers to something elsewhere.
+	if !noFragURI.IsAbs() {
+		return nil, fmt.Errorf("%s: could not resolve ref to %q", subData.Name(), noFragURI)
+	}
+
+	// Check for a reference to the metaschema.
+	refSchema, err := checkMetaSchema(noFragURI, state.ropts)
+	if err != nil {
+		return nil, err
+	}
+	if refSchema != nil {
+		return refSchema, nil
+	}
+
+	// We need to load the schema from a remote source.
+	if state.ropts.Loader == nil {
+		return nil, fmt.Errorf("%s: remote loading of URI %q not permitted", subData.Name(), noFragURI)
+	}
+
+	// Check the cache.
+	refSchema = state.cache.Load(SchemaID, noFragStr)
+	if refSchema != nil {
+		return refSchema, nil
+	}
+
+	// Load the schema remotely.
+	refSchema, err = state.ropts.Loader(SchemaID, noFragURI)
+	if err != nil {
+		return nil, fmt.Errorf("%s: loading of URI %q failed: %v", subData.Name(), noFragURI, err)
+	}
+	if refSchema == nil {
+		return nil, fmt.Errorf("%s: loading of URI %q returned no schema and no error", subData.Name(), noFragURI)
+	}
+
+	// Cache the schema. We must do before resolving the schema,
+	// as resolving the schema may try to load it again.
+	state.cache.Store(SchemaID, noFragStr, refSchema)
+
+	// Resolve the schema in the current resolution state.
+	if err := resolveRefSchema(noFragURI, refSchema, state); err != nil {
+		return nil, fmt.Errorf("%s: resolving schema at URI %q failed: %v", subData.Name(), noFragURI, err)
+	}
+
+	return refSchema, nil
+}

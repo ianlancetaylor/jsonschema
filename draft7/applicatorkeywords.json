@@ -1,0 +1,193 @@
+{
+    "name": "applicator",
+    "description": "JSON draft7 standard schema vocabulary",
+    "keywords": [
+	{
+	    "name": "type",
+	    "argType": "stringOrStrings"
+	},
+	{
+	    "name": "enum",
+	    "argType": "any"
+	},
+	{
+	    "name": "const",
+	    "argType": "any"
+	},
+	{
+	    "name": "multipleOf",
+	    "argType": "float"
+	},
+	{
+	    "name": "maximum",
+	    "argType": "float"
+	},
+	{
+	    "name": "exclusiveMaximum",
+	    "argType": "float"
+	},
+	{
+	    "name": "minimum",
+	    "argType": "float"
+	},
+	{
+	    "name": "exclusiveMinimum",
+	    "argType": "float"
+	},
+	{
+	    "name": "maxLength",
+	    "argType": "int"
+	},
+	{
+	    "name": "minLength",
+	    "argType": "int"
+	},
+	{
+	    "name": "pattern",
+	    "argType": "string"
+	},
+	{
+	    "name": "items",
+	    "argType": "schemaOrSchemas",
+	    "validator": "validator.ValidatePre2020Items"
+	},
+	{
+	    "name": "additionalItems",
+	    "argType": "schema",
+	    "validator": "validator.ValidatePre2020AdditionalItems",
+	    "after": [
+		"items"
+	    ]
+	},
+	{
+	    "name": "maxItems",
+	    "argType": "int"
+	},
+	{
+	    "name": "minItems",
+	    "argType": "int"
+	},
+	{
+	    "name": "uniqueItems",
+	    "argType": "bool"
+	},
+	{
+	    "name": "contains",
+	    "argType": "schema"
+	},
+	{
+	    "name": "maxProperties",
+	    "argType": "int"
+	},
+	{
+	    "name": "minProperties",
+	    "argType": "int"
+	},
+	{
+	    "name": "required",
+	    "argType": "strings"
+	},
+	{
+	    "name": "properties",
+	    "argType": "mapSchema"
+	},
+	{
+	    "name": "patternProperties",
+	    "argType": "mapSchema"
+	},
+	{
+	    "name": "additionalProperties",
+	    "argType": "schema",
+	    "after": [
+		"properties",
+		"patternProperties"
+	    ]
+	},
+	{
+	    "name": "dependencies",
+	    "argType": "mapArrayOrSchema"
+	},
+	{
+	    "name": "propertyNames",
+	    "argType": "schema"
+	},
+	{
+	    "name": "if",
+	    "argType": "schema"
+	},
+	{
+	    "name": "then",
+	    "argType": "schema",
+	    "after": [
+		"if"
+	    ]
+	},
+	{
+	    "name": "else",
+	    "argType": "schema",
+	    "after": [
+		"if",
+		"then"
+	    ]
+	},
+	{
+	    "name": "allOf",
+	    "argType": "schemas"
+	},
+	{
+	    "name": "anyOf",
+	    "argType": "schemas"
+	},
+	{
+	    "name": "oneOf",
+	    "argType": "schemas"
+	},
+	{
+	    "name": "not",
+	    "argType": "schema"
+	},
+	{
+	    "name": "format",
+	    "argType": "string"
+	},
+	{
+	    "name": "contentEncoding",
+	    "argType": "string",
+	    "alwaysValid": true
+	},
+	{
+	    "name": "contentMediaType",
+	    "argType": "string",
+	    "alwaysValid": true
+	},
+	{
+	    "name": "title",
+	    "argType": "string",
+	    "alwaysValid": true
+	},
+	{
+	    "name": "description",
+	    "argType": "string",
+	    "alwaysValid": true
+	},
+	{
+	    "name": "default",
+	    "argType": "any"
+	},
+	{
+	    "name": "readOnly",
+	    "argType": "bool",
+	    "alwaysValid": true
+	},
+	{
+	    "name": "writeOnly",
+	    "argType": "bool",
+	    "alwaysValid": true
+	},
+	{
+	    "name": "examples",
+	    "argType": "any",
+	    "alwaysValid": true
+	}
+    ]
+}
